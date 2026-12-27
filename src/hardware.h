@@ -87,8 +87,8 @@ void findClockProblem() {
 }
 
 void readClock() {
-  clockFound = clockAnswers();
-  if (!clockFound) {
+  if (!clockAnswers()) {
+    clockFound = false;
     clockSetRequested = false;
     if (clockTries++ % 3 == 0) findClockProblem();  // раз в три секунды
     return;
@@ -105,6 +105,7 @@ void readClock() {
   portENTER_CRITICAL(&clockLock);
   clockNow = now;
   portEXIT_CRITICAL(&clockLock);
+  clockFound = true;  // только теперь: время уже прочитано, автостарт не увидит старое
 }
 
 DateTime getClock() {

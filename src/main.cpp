@@ -4,10 +4,11 @@
 #include <WiFiClientSecure.h>
 #include <HTTPUpdate.h>
 #include <Preferences.h>
+#include <esp_task_wdt.h>
 #include "display.h"
 #include "ui.h"
 
-const String MY_VERSION = "0.4.0";
+const String MY_VERSION = "0.4.1";
 const String REPO = "https://raw.githubusercontent.com/Saveliy113/rwwm-firmware/main/";
 
 // Сертификаты, встроенные в ESP32: проверяем, что отвечает настоящий GitHub
@@ -228,8 +229,12 @@ bool isNewer(String a, String b) {
   return false;
 }
 
+bool afterUpdate = false;  // плата только что перезагрузилась после обновления
+
 // Делает всю работу и возвращает итог: текст для экрана
 String checkUpdates() {
+  bool restarted = afterUpdate;
+  afterUpdate = false;
   if (!connectWifi()) return "Нет Wi-Fi";
 
   setStatus("Проверяю...");
@@ -242,6 +247,10 @@ String checkUpdates() {
 
   // 1. Сначала ESP32. После перезагрузки она сама продолжит с экрана
   if (isNewer(version, MY_VERSION)) {
+    // Эту версию только что ставили, а она не встала. Сами не повторяем, иначе будем
+    // перезагружаться по кругу. Кнопкой "ОБНОВИТЬ" попробовать ещё раз можно
+    if (restarted && version == memory.getString("tried", "")) return "Новая версия не установилась";
+    memory.putString("tried", version);
     memory.putBool("continue", true);
     updateFirmware(version);
     memory.putBool("continue", false);  // сюда попадём только при ошибке
@@ -268,6 +277,7 @@ void reopenMainPage() {
 
 // Как try/finally: чем бы проверка ни кончилась, итог попадёт на экран
 void runUpdate() {
+  disableLoopWDT();  // обновление идёт минутами, сторожевой таймер принял бы его за зависание
   // Во время обновления кнопки не работают, поэтому сначала всё выключаем
   stopWash(IDLE);
   washStep();
@@ -287,6 +297,7 @@ void runUpdate() {
   readDisplayInput();
   touchCount = 0;         // нажатия во время обновления не считаем
   updatePressed = false;
+  enableLoopWDT();
 }
 
 // ---------- Запуск ----------
@@ -306,11 +317,17 @@ void setup() {
   reopenMainPage();
 
   // Продолжаем, если только что обновилась ESP32 или оборвалась запись экрана
-  continueUpdate = memory.getBool("continue", false) || memory.getString("display", "none") == "broken";
+  afterUpdate = memory.getBool("continue", false);
+  continueUpdate = afterUpdate || memory.getString("display", "none") == "broken";
   memory.putBool("continue", false);
   if (continueUpdate) {
     page = PAGE_UPDATE;
   }
+
+  // Сторожевой таймер: если loop() зависнет на 15 секунд, плата перезагрузится
+  // сама, а при перезагрузке оба реле выключаются
+  esp_task_wdt_init(15, true);
+  enableLoopWDT();
   Serial.println("Ready");
 }
 
@@ -337,14 +354,19 @@ void loop() {
     updatePressed = true;
   }
 
+  // UPDATE от старого экрана приходит мимо кнопки "ОБНОВИТЬ", мойку он прерывать не должен
+  if (washActive()) updatePressed = false;
+
   bool update = handleTouches();
   if (update || updatePressed) runUpdate();
 
   handlePanelButtons();
   if (displayOpened && page == PAGE_CHECK) updateCheckPage();
   handlePortal();
-  // Пока время выставляют, автостарт не срабатывает
-  if (page != PAGE_AUTO && page != PAGE_DATE) checkAutoStart();
+  // Пока время выставляют, автостарт не срабатывает. Пока ждём обновления, тоже:
+  // оно прервало бы только что начатую мойку
+  if (page != PAGE_AUTO && page != PAGE_DATE && !continueUpdate) checkAutoStart();
+  if (page == PAGE_QR && washActive()) openPage(PAGE_MAIN);  // автостарт закрывает настройку Wi-Fi
   washStep();
   updatePage();
   saveSettings();

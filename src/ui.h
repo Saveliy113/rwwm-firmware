@@ -516,7 +516,7 @@ void updateWifiPage() {
     drawText(130, 65, 228, 30, SMALL, WHITE, buttonColor(BTN_INFO), true, 2, name);
   }
   bool searching = millis() - wifiStartedAt < 20000;
-  drawMessage(124, connected ? "Подключено" : searching ? "Подключаюсь..." : "Нет подключения");
+  drawMessage(124, washActive() ? "Сменить сеть можно после мойки" : connected ? "Подключено" : searching ? "Подключаюсь..." : "Нет подключения");
 }
 
 // ---------- Страницы ----------
@@ -693,7 +693,11 @@ int findButton(int x, int y) {
 bool runAction(Action action, int number) {
   switch (action) {
     case GO_BACK: openPage(backPage()); break;
-    case OPEN: openPage((Page)number); break;
+    case OPEN:
+      // Страничка для телефона может ненадолго задержать loop(), поэтому во время мойки не открываем
+      if (number == PAGE_QR && washActive()) break;
+      openPage((Page)number);
+      break;
     case PICK: pickField(number); break;
     case ADD_ONE: changeNumber(number); break;
     case QUICK:

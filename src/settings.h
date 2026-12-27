@@ -15,16 +15,22 @@ Preferences settingsMemory;
 bool settingsChanged = false;
 unsigned long settingsChangedAt = 0;
 
+// Если в памяти оказалось невозможное число, берём обычное
+int readSetting(const char* name, int normal, int min, int max) {
+  int value = settingsMemory.getInt(name, normal);
+  return value < min || value > max ? normal : value;
+}
+
 void loadSettings() {
   settingsMemory.begin("settings");
-  targetTemp = settingsMemory.getInt("target", targetTemp);
-  hysteresis = settingsMemory.getInt("hysteresis", hysteresis);
-  washMinutes = settingsMemory.getInt("wash", washMinutes);
-  airMinutes = settingsMemory.getInt("air", airMinutes);
-  pauseMinutes = settingsMemory.getInt("pause", pauseMinutes);
-  autoHour = settingsMemory.getInt("autoHour", autoHour);
-  autoMinute = settingsMemory.getInt("autoMinute", autoMinute);
-  autoOn = settingsMemory.getInt("autoOn", autoOn);
+  targetTemp = readSetting("target", targetTemp, 30, 80);
+  hysteresis = readSetting("hysteresis", hysteresis, 1, 10);
+  washMinutes = readSetting("wash", washMinutes, 10, 480);
+  airMinutes = readSetting("air", airMinutes, 1, 60);
+  pauseMinutes = readSetting("pause", pauseMinutes, 0, 60);
+  autoHour = readSetting("autoHour", autoHour, 0, 23);
+  autoMinute = readSetting("autoMinute", autoMinute, 0, 59);
+  autoOn = readSetting("autoOn", autoOn, 0, 1);
 }
 
 void changeSettings() {

@@ -27,6 +27,8 @@ int secondsLeft() {
 }
 
 // ---------- Команды ----------
+// Каждая проверяет состояние: кнопка на экране меняется с задержкой до 250 мс,
+// и можно успеть нажать старую, когда мойка уже перешла дальше
 
 void allowHeat(bool on) {
   heatWanted = on;
@@ -34,6 +36,7 @@ void allowHeat(bool on) {
 }
 
 void startWash() {
+  if (washActive()) return;
   washSeconds = washMinutes * 60;
   washLeft = washSeconds * 1000L;
   airOn = false;
@@ -43,6 +46,7 @@ void startWash() {
 
 // Вода нагрелась или нажали "НАЧАТЬ СЕЙЧАС"
 void beginWashing() {
+  if (state != HEATING) return;
   airPhase = true;
   airPhasePassed = 0;
   airOn = true;
@@ -50,11 +54,13 @@ void beginWashing() {
 }
 
 void pauseWash() {
+  if (state != WASHING) return;
   airOn = false;  // таймер и воздух стоят, температура держится
   state = PAUSED;
 }
 
 void resumeWash() {
+  if (state != PAUSED) return;
   airOn = airPhase;
   state = WASHING;
 }
