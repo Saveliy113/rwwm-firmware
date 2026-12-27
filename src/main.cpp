@@ -1,0 +1,352 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <HTTPUpdate.h>
+#include <Preferences.h>
+#include "display.h"
+#include "ui.h"
+
+const String MY_VERSION = "0.4.0";
+const String REPO = "https://raw.githubusercontent.com/Saveliy113/rwwm-firmware/main/";
+
+// Сертификаты, встроенные в ESP32: проверяем, что отвечает настоящий GitHub
+extern const uint8_t certs[] asm("_binary_x509_crt_bundle_start");
+
+Preferences memory;     // постоянная память, как localStorage
+
+// ---------- GitHub ----------
+
+// Читает маленький текстовый файл. Если не получилось, вернёт пустую строку
+String readFile(String name) {
+  WiFiClientSecure client;
+  client.setCACertBundle(certs);
+  HTTPClient http;
+  http.begin(client, REPO + name);
+
+  String text = "";
+  int code = http.GET();
+  if (code == 200) {
+    text = http.getString();
+    text.trim();
+  } else {
+    Serial.println(name + " error: " + String(code));
+  }
+  http.end();
+  return text;
+}
+
+void updateFirmware(String version) {
+  WiFiClientSecure client;
+  client.setCACertBundle(certs);
+
+  // Эту функцию библиотека вызывает сама по ходу скачивания
+  static int shown;
+  shown = -1;
+  httpUpdate.onProgress([](int done, int total) {
+    int percent = (int64_t)done * 100 / total;
+    if (percent >= shown + 5 || shown < 0) {
+      shown = percent;
+      setStatus("Обновление " + String(percent) + "%. Не выключайте");
+    }
+  });
+
+  httpUpdate.update(client, REPO + "firmware-" + version + ".bin");
+
+  // Сюда попадём, только если обновиться не удалось
+  Serial.println("Update failed: " + httpUpdate.getLastErrorString());
+  setStatus("Ошибка обновления");
+}
+
+// ---------- Экран ----------
+
+// Слушает экран заданное время. Буквы оставляет, служебные байты пишет как [1A]
+String readDisplay(unsigned long time) {
+  String answer = "";
+  unsigned long start = millis();
+  while (millis() - start < time) {
+    while (Serial2.available()) {
+      int c = Serial2.read();
+      if (c >= 32 && c < 127) {
+        answer += (char)c;
+      } else {
+        char hex[5];
+        snprintf(hex, sizeof(hex), "[%02X]", c);
+        answer += hex;
+      }
+    }
+    delay(1);
+  }
+  return answer;
+}
+
+// Ищет экран на всех скоростях, которые умеет Nextion
+bool findDisplay() {
+  long speeds[] = {9600, 115200, 2400, 4800, 19200, 31250, 38400,
+                   57600, 230400, 250000, 256000, 512000, 921600};
+
+  for (long speed : speeds) {
+    Serial2.flush();  // дослать прошлую команду, иначе end() её оборвёт
+    Serial2.end();
+    Serial2.begin(speed, SERIAL_8N1, 16, 17);
+    Serial2.setRxFIFOFull(1);  // отдавать каждый байт сразу, не копить
+    delay(100);
+    sendCommand("");
+    sendCommand("DRAKJHSUYDGBNCJHGJKSHBDN");  // выйти из особого режима
+    sendCommand("connect");
+    String answer = readDisplay(500);
+
+    // Не ответил: то же приветствие, но "всем, кто слышит"
+    if (answer.indexOf("comok") < 0) {
+      Serial2.print("\xFF\xFF");
+      sendCommand("connect");
+      answer += readDisplay(500);
+    }
+    Serial.println("Speed " + String(speed) + ": " + answer);
+
+    if (answer.indexOf("comok") >= 0) {
+      Serial.println("Display found: " + String(speed));
+      // Первая команда после connect теряется, поэтому шлём ненужную
+      sendCommand("");
+      sendCommand("bs=42");
+      Serial.println("After connect: " + readDisplay(200));
+      return true;
+    }
+  }
+  Serial.println("Display not found");
+  return false;
+}
+
+// Ждёт от экрана байт 0x05: "принял, давай дальше"
+bool displayReady() {
+  String other = "";  // всё, что пришло вместо 0x05
+  unsigned long start = millis();
+  while (millis() - start < 10000) {
+    if (Serial2.available()) {
+      int c = Serial2.read();
+      if (c == 0x05) return true;
+      if (other.length() < 200) other += String(c, HEX) + " ";
+    } else {
+      delay(1);
+    }
+  }
+  Serial.println("Display does not answer, got: " + other);
+  return false;
+}
+
+// Просит экран начать запись файла
+bool startUpload(int size) {
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    if (!findDisplay()) continue;
+
+    sendCommand("sleep=0");  // спящий экран запись не начинает
+    sendCommand("dim=100");
+    Serial.println("Before upload: " + readDisplay(500));
+
+    sendCommand("whmi-wri " + String(size) + ",115200,0");
+    Serial2.flush();
+    Serial2.updateBaudRate(115200);
+    if (displayReady()) return true;
+  }
+  return false;
+}
+
+bool updateDisplay(String version) {
+  static uint8_t block[4096];
+  int size = 0;   // размер всего файла
+  int sent = 0;   // сколько уже принял экран
+  int shown = 0;
+
+  for (int attempt = 1; attempt <= 30; attempt++) {
+    WiFiClientSecure client;
+    client.setCACertBundle(certs);
+    HTTPClient http;
+    http.begin(client, REPO + "display-" + version + ".tft");
+    if (sent > 0) http.addHeader("Range", "bytes=" + String(sent) + "-");
+
+    int code = http.GET();
+    if (code != (sent > 0 ? 206 : 200)) {
+      Serial.println("Display file error: " + String(code));
+      http.end();
+      delay(2000);
+      continue;
+    }
+
+    if (size == 0) {
+      size = http.getSize();
+      if (!startUpload(size)) return false;
+      // Если запись оборвётся, при следующем включении начнём её заново
+      memory.putString("display", "broken");
+    }
+
+    Stream* stream = http.getStreamPtr();
+    stream->setTimeout(10000);
+
+    while (sent < size) {
+      int part = min(4096, size - sent);
+      if ((int)stream->readBytes(block, part) != part) break;
+
+      Serial2.write(block, part);
+      if (!displayReady()) return false;
+
+      sent += part;
+      int percent = sent * 100 / size;
+      if (percent != shown) {
+        shown = percent;
+        Serial.println("Display " + String(percent) + "%");
+      }
+    }
+    http.end();
+
+    if (sent == size) return true;
+    Serial.println("Connection lost, continue...");
+  }
+  return false;
+}
+
+// ---------- Обновление по кнопке ----------
+
+bool connectWifi() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+
+  setStatus("Подключаюсь к Wi-Fi...");
+  WiFi.disconnect();
+  startWifi();
+  for (int i = 0; i < 50 && WiFi.status() != WL_CONNECTED; i++) delay(500);
+  return WiFi.status() == WL_CONNECTED;
+}
+
+// Новее ли версия a, чем b. GitHub несколько минут может отдавать старый номер,
+// и просто "не равно" вернуло бы плату на прошлую версию
+bool isNewer(String a, String b) {
+  int x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
+  sscanf(a.c_str(), "%d.%d.%d", &x[0], &x[1], &x[2]);
+  sscanf(b.c_str(), "%d.%d.%d", &y[0], &y[1], &y[2]);
+  for (int i = 0; i < 3; i++) {
+    if (x[i] != y[i]) return x[i] > y[i];
+  }
+  return false;
+}
+
+// Делает всю работу и возвращает итог: текст для экрана
+String checkUpdates() {
+  if (!connectWifi()) return "Нет Wi-Fi";
+
+  setStatus("Проверяю...");
+  String version = readFile("version.txt");
+  String display = readFile("display.txt");
+  String myDisplay = memory.getString("display", "none");
+  Serial.println("ESP32: " + MY_VERSION + ", on GitHub: " + version);
+  Serial.println("Display: " + myDisplay + ", on GitHub: " + display);
+  if (version == "" || display == "") return "Сервер недоступен";
+
+  // 1. Сначала ESP32. После перезагрузки она сама продолжит с экрана
+  if (isNewer(version, MY_VERSION)) {
+    memory.putBool("continue", true);
+    updateFirmware(version);
+    memory.putBool("continue", false);  // сюда попадём только при ошибке
+    return "Ошибка обновления";
+  }
+
+  // 2. Потом экран
+  if (isNewer(display, myDisplay)) {
+    setStatus("Обновляю экран...");
+    if (!updateDisplay(display)) return "Ошибка обновления";
+    memory.putString("display", display);
+    Serial.println("Display updated!");
+    return "Экран обновлён";
+  }
+
+  return "Обновлений нет";
+}
+
+// Если на экране открыта главная страница, открываем её заново:
+// в ответ экран пришлёт MAIN, и мы всё нарисуем
+void reopenMainPage() {
+  if (askPage() == 1) sendCommand("page 1");
+}
+
+// Как try/finally: чем бы проверка ни кончилась, итог попадёт на экран
+void runUpdate() {
+  // Во время обновления кнопки не работают, поэтому сначала всё выключаем
+  stopWash(IDLE);
+  washStep();
+  if (displayOpened && page != PAGE_UPDATE) openPage(PAGE_UPDATE);
+  String result = checkUpdates();
+  setStatus(result);
+
+  // Запись могла сбить связь с экраном, поэтому находим его заново
+  if (result == "Ошибка обновления" || result == "Экран обновлён") {
+    displayOpened = false;
+    for (int i = 0; i < 3; i++) {
+      delay(5000);
+      if (findDisplay()) break;
+    }
+    reopenMainPage();
+  }
+  readDisplayInput();
+  touchCount = 0;         // нажатия во время обновления не считаем
+  updatePressed = false;
+}
+
+// ---------- Запуск ----------
+
+bool continueUpdate = false;  // после запуска надо закончить обновление
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("My version: " + MY_VERSION);
+  versionText = MY_VERSION;
+  startHardware();
+  loadSettings();
+  memory.begin("renew");
+
+  delay(1000);   // даём экрану включиться
+  if (!findDisplay()) findDisplay();
+  reopenMainPage();
+
+  // Продолжаем, если только что обновилась ESP32 или оборвалась запись экрана
+  continueUpdate = memory.getBool("continue", false) || memory.getString("display", "none") == "broken";
+  memory.putBool("continue", false);
+  if (continueUpdate) {
+    page = PAGE_UPDATE;
+  }
+  Serial.println("Ready");
+}
+
+// Крутится постоянно, как event loop в Node.js: ничего здесь не должно надолго зависать
+void loop() {
+  // Замеряем, сколько прошло с прошлого круга: так видно, не зависает ли что-нибудь
+  static unsigned long lastLoop = millis();
+  longestPause = max(longestPause, (int)(millis() - lastLoop));
+  lastLoop = millis();
+
+  readDisplayInput();
+
+  if (mainPageOpened) {
+    mainPageOpened = false;
+    displayOpened = true;
+    touchCount = 0;
+    sendCommand("sendxy=1");  // присылать координаты нажатий
+    drawPage();
+  }
+
+  // Ждём, пока экран загрузится, чтобы были видны сообщения. Не дождались: продолжаем без него
+  if (continueUpdate && (displayOpened || millis() > 15000)) {
+    continueUpdate = false;
+    updatePressed = true;
+  }
+
+  bool update = handleTouches();
+  if (update || updatePressed) runUpdate();
+
+  handlePanelButtons();
+  if (displayOpened && page == PAGE_CHECK) updateCheckPage();
+  handlePortal();
+  // Пока время выставляют, автостарт не срабатывает
+  if (page != PAGE_AUTO && page != PAGE_DATE) checkAutoStart();
+  washStep();
+  updatePage();
+  saveSettings();
+  delay(1);
+}
