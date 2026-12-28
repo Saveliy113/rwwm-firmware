@@ -1,4 +1,3 @@
-// Hardware pin mapping and relay active levels
 #pragma once
 #include <Arduino.h>
 
