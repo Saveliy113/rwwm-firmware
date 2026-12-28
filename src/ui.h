@@ -757,5 +757,5 @@ bool handleTouches() {
 // Сами реле переключит washStep(): он следит, чтобы вода не перегрелась
 void handlePanelButtons() {
   if (readButton(heatButton)) allowHeat(!heatWanted);
-  if (readButton(airButton)) airOn = !airOn;
+  if (readButton(airButton)) toggleAir();
 }
