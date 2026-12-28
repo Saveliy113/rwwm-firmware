@@ -81,23 +81,28 @@ String readDisplay(unsigned long time) {
   return answer;
 }
 
-// Ищет экран на всех скоростях, которые умеет Nextion
+// Searching for a display
 bool findDisplay() {
+  // Nextion display data-transfer speeds
   long speeds[] = {9600, 115200, 2400, 4800, 19200, 31250, 38400,
                    57600, 230400, 250000, 256000, 512000, 921600};
 
+  // Checking on which speed display replies
   for (long speed : speeds) {
-    Serial2.flush();  // дослать прошлую команду, иначе end() её оборвёт
+    // Reopen UART2 at the candidate speed (8N1, RX=16, TX=17) and forward bytes immediately (no FIFO batching)
+    Serial2.flush();
     Serial2.end();
     Serial2.begin(speed, SERIAL_8N1, 16, 17);
-    Serial2.setRxFIFOFull(1);  // отдавать каждый байт сразу, не копить
+    Serial2.setRxFIFOFull(1);
     delay(100);
+
+    // Clear buffer, exit Nextion special/reparse mode if stuck, and send handshake
     sendCommand("");
-    sendCommand("DRAKJHSUYDGBNCJHGJKSHBDN");  // выйти из особого режима
+    sendCommand("DRAKJHSUYDGBNCJHGJKSHBDN");
     sendCommand("connect");
     String answer = readDisplay(500);
 
-    // Не ответил: то же приветствие, но "всем, кто слышит"
+    // No "comok" reply: retry with broadcast greeting (FF FF + connect)
     if (answer.indexOf("comok") < 0) {
       Serial2.print("\xFF\xFF");
       sendCommand("connect");
@@ -105,15 +110,17 @@ bool findDisplay() {
     }
     Serial.println("Speed " + String(speed) + ": " + answer);
 
+    // Display replied "comok": send a dummy command (first after connect can be lost) and drain response
     if (answer.indexOf("comok") >= 0) {
       Serial.println("Display found: " + String(speed));
-      // Первая команда после connect теряется, поэтому шлём ненужную
       sendCommand("");
       sendCommand("bs=42");
       Serial.println("After connect: " + readDisplay(200));
       return true;
     }
   }
+
+  // Returning false if display did not reply
   Serial.println("Display not found");
   return false;
 }
