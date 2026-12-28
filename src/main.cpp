@@ -5,6 +5,7 @@
 #include <HTTPUpdate.h>
 #include <Preferences.h>
 #include <esp_task_wdt.h>
+#include "pins.h"
 #include "display.h"
 #include "ui.h"
 
@@ -92,7 +93,7 @@ bool findDisplay() {
     // Reopen UART2 at the candidate speed (8N1, RX=16, TX=17) and forward bytes immediately (no FIFO batching)
     Serial2.flush();
     Serial2.end();
-    Serial2.begin(speed, SERIAL_8N1, 16, 17);
+    Serial2.begin(speed, SERIAL_8N1, PIN_DISPLAY_RX, PIN_DISPLAY_TX);
     Serial2.setRxFIFOFull(1);
     delay(100);
 

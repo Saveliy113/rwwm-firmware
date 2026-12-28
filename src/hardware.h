@@ -5,14 +5,7 @@
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include <RTClib.h>
-
-const int PIN_SENSOR = 19;
-const int PIN_SDA = 21, PIN_SCL = 22;
-const int PIN_HEAT_BUTTON = 32, PIN_AIR_BUTTON = 33;
-const int PIN_HEAT_RELAY = 25, PIN_AIR_RELAY = 26;
-
-// Каким уровнем включается реле. Если щёлкает наоборот, поменять LOW и HIGH местами
-const int RELAY_ON = LOW, RELAY_OFF = HIGH;
+#include "pins.h"
 
 // ---------- Датчик воды ----------
 
