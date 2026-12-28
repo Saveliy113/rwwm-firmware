@@ -364,7 +364,7 @@ void loop() {
     updatePressed = true;
   }
 
-  // UPDATE от старого экрана приходит мимо кнопки "ОБНОВИТЬ", мойку он прерывать не должен
+  // Never start a pending update while a wash cycle is active
   if (washActive()) updatePressed = false;
 
   bool update = handleTouches();
