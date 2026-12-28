@@ -3,6 +3,7 @@
 #include "display.h"
 #include "hardware.h"
 #include "settings.h"
+#include "utils.h"
 #include "wash.h"
 #include "wifi_setup.h"
 #include <qrcode.h>
@@ -305,17 +306,17 @@ struct Number {
 };
 
 Number currentNumber() {
-  if (page == PAGE_TEMP && field == 0) return {&targetTemp, 30, 80, 1, false};
-  if (page == PAGE_TEMP) return {&hysteresis, 1, 10, 1, false};
-  if (page == PAGE_AIR && field == 0) return {&airMinutes, 1, 60, 1, false};
-  if (page == PAGE_AIR) return {&pauseMinutes, 0, 60, 1, false};
+  if (page == PAGE_TEMP && field == 0) return {&targetTemp, TARGET_TEMP_MIN, TARGET_TEMP_MAX, 1, false};
+  if (page == PAGE_TEMP) return {&hysteresis, HYSTERESIS_MIN, HYSTERESIS_MAX, 1, false};
+  if (page == PAGE_AIR && field == 0) return {&airMinutes, AIR_MINUTES_MIN, AIR_MINUTES_MAX, 1, false};
+  if (page == PAGE_AIR) return {&pauseMinutes, PAUSE_MINUTES_MIN, PAUSE_MINUTES_MAX, 1, false};
   if (page == PAGE_AUTO && field == 0) return {&autoHour, 0, 23, 1, true};
   if (page == PAGE_AUTO) return {&autoMinute, 0, 59, 1, true};
   if (page == PAGE_DATE) {
     const int from[] = {1, 1, 2026, 0, 0}, to[] = {31, 12, 2099, 23, 59};
     return {&dateValues[field], from[field], to[field], 1, true};
   }
-  return {&washMinutes, 10, 480, 10, false};
+  return {&washMinutes, WASH_MINUTES_MIN, WASH_MINUTES_MAX, 10, false};
 }
 
 int daysInMonth(int month, int year) {

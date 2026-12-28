@@ -6,6 +6,7 @@
 1. [Как запускается и крутится прошивка](#1-как-запускается-и-крутится-прошивка)
 2. [Дисплей Nextion и общение с ним по UART2](#2-дисплей-nextion-и-общение-с-ним-по-uart2)
 3. [Железо: пины, датчик, часы, кнопки и реле (`pins.h` и `hardware.h`)](#3-железо-пины-датчик-часы-кнопки-и-реле-pinsh-и-hardwareh)
+4. [Настройки (`settings.h`) и хелперы (`utils.h`)](#4-настройки-settingsh-и-хелперы-utilsh)
 
 ---
 
@@ -139,6 +140,28 @@ void sendCommand(String command) {
 - Запускается через `xTaskCreatePinnedToCore(slowDevicesTask, "devices", 4096, NULL, 1, NULL, 1)` на ядре `1` (стек 4 КБ, приоритет 1).
 - Крутит `for (;;)` (`while (true)`): вызывает `readSlowDevices()` (`readSensor()` + `readClock()`), затем `delay(1000)`.
 - В FreeRTOS `delay(1000)` усыпляет **только этот поток** — `loop()` продолжает работать без тормозов, даже если часы отключены.
+
+---
+
+## 4. Настройки (`settings.h`) и хелперы (`utils.h`)
+
+### Хранение в NVS (`Preferences`)
+- `Preferences settingsMemory;` — аналог **`localStorage`** из JS, только во флеш-памяти ESP32 (не стирается при выключении питания).
+- Раздел `"settings"` отделён от раздела `"renew"` (который используется в `main.cpp` для OTA-обновлений).
+- `loadSettings()` вызывается один раз в `setup()` и читает 8 настроек через `readSetting(name, normal, min, max)`.
+- Если ключ отсутствует **или** в памяти оказалось значение вне диапазона (`< min || > max`), `readSetting()` возвращает безопасный дефолт `normal`.
+
+### Единые константы границ
+- Границы (`TARGET_TEMP_MIN/MAX`, `HYSTERESIS_MIN/MAX`, `WASH_MINUTES_MIN/MAX`, `AIR_MINUTES_MIN/MAX`, `PAUSE_MINUTES_MIN/MAX`) объявлены в [settings.h](src/settings.h) и переиспользуются и в `loadSettings()`, и в `currentNumber()` в [ui.h](src/ui.h).
+
+### Отложенная запись (debounce 1 с)
+- Флеш-память изнашивается от частой перезаписи, поэтому `changeSettings()` не пишет в NVS сразу, а только ставит `settingsChanged = true` и запоминает `settingsChangedAt = millis()`.
+- В каждом круге `loop()` функция `saveSettings()` ждёт 1 секунду после последнего изменения (`millis() - settingsChangedAt >= 1000`), сбрасывает флаг и **один раз** записывает все 8 значений.
+
+### Хелперы форматирования (`src/utils.h`)
+- Вынесены из `settings.h` в [utils.h](src/utils.h) (подключается в `ui.h`):
+  - `durationText(minutes)` — превращает минуты в читаемый текст (`30` → `"30 мин"`, `90` → `"1 ч 30 мин"`, `120` → `"2 часа"`, `300` → `"5 часов"`). Использует целочисленное деление `minutes / 60` и остаток `minutes % 60`.
+  - `twoDigits(n)` — добавляет ведущий ноль к однозначным числам (`7` → `"07"`).
 
 ---
 
