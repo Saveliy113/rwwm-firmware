@@ -1,8 +1,8 @@
-// Логика мойки: нагрев, таймер, воздух, автостарт. Экран сюда не вмешивается,
-// он только показывает эти переменные и вызывает startWash(), stopWash() и другие
+// Wash logic: state machine, thermostat, timer, air cycling, and autostart.
 #pragma once
 #include "hardware.h"
 #include "settings.h"
+
 
 enum State { IDLE, HEATING, WASHING, PAUSED, DONE };
 State state = IDLE;

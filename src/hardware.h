@@ -1,3 +1,5 @@
+// Hardware layer: water sensor (DS18B20), RTC clock (DS3231), panel buttons,
+// relays, and the background FreeRTOS task that polls slow devices
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>

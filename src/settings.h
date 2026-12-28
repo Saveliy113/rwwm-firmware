@@ -1,3 +1,4 @@
+// Wash settings stored in NVS (Preferences)
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>

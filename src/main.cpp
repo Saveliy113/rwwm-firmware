@@ -1,3 +1,5 @@
+// Firmware entry point: setup(), main loop(), watchdog, display discovery,
+// and OTA updates for both ESP32 and Nextion display from GitHub
 #include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
