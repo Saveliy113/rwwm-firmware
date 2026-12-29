@@ -72,33 +72,66 @@ String safeHtml(String text) {
 }
 
 // Function to generate Wi-Fi connection page
-String portalPage(String message, bool form) {
-  String html =
-      "<!DOCTYPE html><html lang=ru><head><meta charset=utf-8>"
-      "<meta name=viewport content='width=device-width,initial-scale=1'><title>RENEW</title><style>"
-      "body{font:18px sans-serif;background:#0e141d;color:#fff;margin:0;padding:24px;max-width:420px}"
-      "label{display:block;margin:18px 0 6px;color:#9ab0c8}"
-      "select,input,button{box-sizing:border-box;width:100%;padding:14px;font-size:18px;border-radius:8px;"
-      "border:1px solid #2c7fc6;background:#132738;color:#fff}"
-      "button{margin-top:24px;background:#1b7f4b;border-color:#2fce7f}</style></head><body><h2>RENEW</h2>";
-  html += "<p>" + message + "</p>";
+String portalPage(String message, bool form, String tone = "") {
+  String cls = tone.length() > 0 ? "msg " + tone : "msg";
+  String html = R"raw(<!DOCTYPE html><html lang=ru><head><meta charset=utf-8>
+<meta name=viewport content='width=device-width,initial-scale=1'><title>RENEW</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:20px 16px;display:flex;align-items:center;justify-content:center;
+font:16px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#eef4fb;
+background:radial-gradient(circle at 50% 0%,#1a2c46 0%,#0b111a 60%)}
+.card{width:100%;max-width:400px;background:#121c2b;border:1px solid #22354f;
+border-radius:18px;padding:24px 20px;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+.head{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.badge{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+color:#46e09a;background:rgba(47,206,127,.12);border:1px solid rgba(47,206,127,.35)}
+h1{margin:0;font-size:21px;letter-spacing:.08em;font-weight:700}
+.sub{margin:2px 0 0;font-size:13px;color:#8fa6c2}
+.msg{margin:0 0 18px;padding:12px 14px;border-radius:12px;font-size:14px;
+background:#172538;border:1px solid #27405f;color:#d6e4f5}
+.msg.err{background:#2d1920;border-color:#8a3548;color:#ffd5dd}
+.msg.ok{background:#122921;border-color:#267954;color:#c7f7de}
+label{display:block;margin:14px 0 6px;font-size:13px;font-weight:600;color:#9eb5cf}
+select,input{width:100%;padding:13px 14px;font:inherit;font-size:16px;color:#fff;
+background:#0c1522;border:1px solid #2b4464;border-radius:12px;outline:none;transition:border-color .15s,box-shadow .15s}
+select:focus-visible,input:focus-visible{border-color:#3a9ae8;box-shadow:0 0 0 3px rgba(58,154,232,.22)}
+.or{display:flex;align-items:center;gap:10px;margin:14px 0 2px;font-size:12px;color:#738aa6;text-transform:uppercase;letter-spacing:.06em}
+.or::before,.or::after{content:'';flex:1;height:1px;background:#22354f}
+.pw{position:relative}.pw input{padding-right:84px}
+.eye{position:absolute;right:6px;top:6px;bottom:6px;padding:0 10px;border:0;border-radius:8px;
+background:#1a2b42;color:#9eb5cf;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.eye:active{background:#243a57}
+.btn{width:100%;margin-top:22px;padding:14px;border:0;border-radius:12px;cursor:pointer;
+font:inherit;font-size:16px;font-weight:700;color:#062013;
+background:linear-gradient(135deg,#35d88b,#1fa865);box-shadow:0 6px 18px rgba(47,206,127,.28);transition:transform .08s,filter .15s}
+.btn:hover{filter:brightness(1.06)}.btn:active{transform:translateY(1px)}
+.hint{margin:14px 0 0;text-align:center;font-size:12px;color:#6f86a3}
+</style></head><body><main class=card>
+<div class=head><div class=badge><svg viewBox='0 0 24 24' width='24' height='24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'><path d='M5 12.55a11 11 0 0 1 14.08 0'/><path d='M8.53 16.11a6 6 0 0 1 6.95 0'/><line x1='12' y1='20' x2='12.01' y2='20'/></svg></div>
+<div><h1>RENEW</h1><p class=sub>Настройка Wi-Fi</p></div></div>)raw";
+  html += "<p class='" + cls + "'>" + message + "</p>";
   if (form) {
-    html += "<form method=post action=/save><label>Сеть Wi-Fi</label><select name=name>";
+    html += "<form method=post action=/save><label for=n>Сеть Wi-Fi</label><select id=n name=name>";
     int count = WiFi.scanComplete();
     for (int i = 0; i < count; i++) {
       String name = safeHtml(WiFi.SSID(i));
       if (name.length() > 0) html += "<option value=\"" + name + "\">" + name + "</option>";
     }
-    html += "</select><label>Или введите имя сети вручную</label><input name=other maxlength=32 autocapitalize=off>"
-            "<label>Пароль</label><input name=password maxlength=63 autocapitalize=off autocomplete=off>"
-            "<button>Подключить</button></form>";
+    html += R"raw(</select><div class=or>или</div>
+<label for=o>Ввести имя сети вручную</label>
+<input id=o name=other maxlength=32 autocapitalize=off placeholder='Например, скрытая сеть'>
+<label for=p>Пароль</label>
+<div class=pw><input id=p type=password name=password maxlength=63 autocapitalize=off autocomplete=off placeholder='Минимум 8 символов'>
+<button type=button class=eye onclick="var i=document.getElementById('p');var s=i.type==='password';i.type=s?'text':'password';this.textContent=s?'Скрыть':'Показать'">Показать</button></div>
+<button class=btn type=submit>Подключить</button>
+<p class=hint>После подключения эту страницу можно закрыть</p></form>)raw";
   }
-  return html + "</body></html>";
+  return html + "</main></body></html>";
 }
 
 // Function to send HTML page to client
-void sendPage(String message, bool form) {
-  server.send(200, "text/html; charset=utf-8", portalPage(message, form));
+void sendPage(String message, bool form, String tone = "") {
+  server.send(200, "text/html; charset=utf-8", portalPage(message, form, tone));
 }
 
 void handleSave() {
@@ -112,18 +145,18 @@ void handleSave() {
 
   // Validating credentials
   if (name.length() == 0 || name.length() > 32) {
-    sendPage("Выберите сеть из списка или введите её имя.", true);
+    sendPage("Выберите сеть из списка или введите её имя.", true, "err");
     return;
   }
   if (password.length() > 0 && (password.length() < 8 || password.length() > 63)) {
-    sendPage("Пароль должен содержать от 8 до 63 символов.", true);
+    sendPage("Пароль должен содержать от 8 до 63 символов.", true, "err");
     return;
   }
 
   // Setting new network credentials
   newName = name;
   newPassword = password;
-  sendPage("Подключаем мойку к сети. Статус смотрите на экране.", false);
+  sendPage("Подключаем мойку к сети. Статус смотрите на экране.", false, "ok");
   setWifiStep(PORTAL_SAVED);
 }
 
