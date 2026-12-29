@@ -1,5 +1,4 @@
-// Подключение к Wi-Fi с телефона. Плата сама становится точкой доступа RENEW,
-// телефон подключается к ней и открывает страничку, где выбирают сеть
+// Wi-FI Connection
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
@@ -7,50 +6,63 @@
 #include <DNSServer.h>
 #include <esp_wifi.h>
 
-const char* PORTAL_NAME = "RENEW";
-String portalPassword = "";   // каждый раз новый, виден только на экране
-
+// Captive portal states
 enum WifiStep { PORTAL_OFF, PORTAL_WAIT, PORTAL_SAVED, PORTAL_CONNECTING, PORTAL_DONE };
-WifiStep wifiStep = PORTAL_OFF;
-unsigned long wifiStepAt = 0;
-String wifiError = "";
-String newName = "", newPassword = "";
 
-WebServer server(80);
-DNSServer dns;
+const char* PORTAL_NAME = "RENEW";        // hotspot SSID shown on the phone
+String portalPassword = "";               // random password generated per session, shown on screen
 
+WifiStep wifiStep = PORTAL_OFF;           // current portal step
+unsigned long wifiStepAt = 0;             // timestamp when wifiStep changed, ms
+String wifiError = "";                    // last connection error message for the screen
+String newName = "", newPassword = "";    // credentials submitted from the phone form
+
+DNSServer dns;                            // redirects all domains to ESP32 AP (captive portal)
+WebServer server(80);                     // HTTP server for the setup page on port 80
+
+// Function to change portal step and restart the step timer
 void setWifiStep(WifiStep step) {
   wifiStep = step;
   wifiStepAt = millis();
 }
 
-// Интернет нужен только для обновления, поэтому обычно Wi-Fi выключен.
-// Иначе без точки доступа плата искала бы её без конца
+// Wi-Fi is kept off outside updates/setup so the board doesn't scan continuously
 unsigned long wifiStartedAt = 0;
 
+// Function to start connecting in the background
+// to the saved Wi-Fi network
 void startWifi() {
+  // Allow to connect to Wi-Fi
+  //  only if not already connected
   if (WiFi.status() == WL_CONNECTED) return;
+
+  // Connecting to Wi-Fi with saved credentials
   WiFi.mode(WIFI_STA);
-  WiFi.begin();  // подключается в фоне к сети, которую помнит
+  WiFi.begin();
+
+  // Set Wi-Fi connection time
   wifiStartedAt = millis();
 }
 
+// Function to turn Wi-Fi radio completely off
 void stopWifi() {
-  if (WiFi.getMode() != WIFI_MODE_NULL) WiFi.disconnect(true);  // true: выключить совсем
+  if (WiFi.getMode() != WIFI_MODE_NULL) WiFi.disconnect(true);
 }
 
-// Имя сети, которую плата помнит
+// Function to read the SSID of the saved Wi-Fi network from ESP32 config
 String savedNetwork() {
   wifi_config_t config = {};
   if (esp_wifi_get_config(WIFI_IF_STA, &config) != ESP_OK) return "";
+
+  // SSID is up to 32 raw bytes (not guaranteed null-terminated), so reserve 33 for '\0'
   char name[33] = "";
   memcpy(name, config.sta.ssid, 32);
   return name;
 }
 
-// ---------- Страничка для телефона ----------
+// ---------- Wi-Fi connection page ----------
 
-// Чужое имя сети может содержать < или ", и страничка сломается
+// Function to escape HTML special characters
 String safeHtml(String text) {
   text.replace("&", "&amp;");
   text.replace("<", "&lt;");
@@ -59,6 +71,7 @@ String safeHtml(String text) {
   return text;
 }
 
+// Function to generate Wi-Fi connection page
 String portalPage(String message, bool form) {
   String html =
       "<!DOCTYPE html><html lang=ru><head><meta charset=utf-8>"
@@ -76,49 +89,67 @@ String portalPage(String message, bool form) {
       String name = safeHtml(WiFi.SSID(i));
       if (name.length() > 0) html += "<option value=\"" + name + "\">" + name + "</option>";
     }
-    html += "</select><label>Или впишите имя сети сами</label><input name=other maxlength=32 autocapitalize=off>"
-            "<label>Пароль сети</label><input name=password maxlength=63 autocapitalize=off autocomplete=off>"
+    html += "</select><label>Или введите имя сети вручную</label><input name=other maxlength=32 autocapitalize=off>"
+            "<label>Пароль</label><input name=password maxlength=63 autocapitalize=off autocomplete=off>"
             "<button>Подключить</button></form>";
   }
   return html + "</body></html>";
 }
 
+// Function to send HTML page to client
 void sendPage(String message, bool form) {
   server.send(200, "text/html; charset=utf-8", portalPage(message, form));
 }
 
 void handleSave() {
+  // If the user didn't select a network,
+  // try to get it from the "other" field
   String name = server.arg("other");
   if (name.length() == 0) name = server.arg("name");
+
+  // Getting user entered password
   String password = server.arg("password");
+
+  // Validating credentials
   if (name.length() == 0 || name.length() > 32) {
-    sendPage("Выберите сеть или впишите её имя.", true);
+    sendPage("Выберите сеть из списка или введите её имя.", true);
     return;
   }
   if (password.length() > 0 && (password.length() < 8 || password.length() > 63)) {
-    sendPage("В пароле Wi-Fi должно быть от 8 до 63 символов.", true);
+    sendPage("Пароль должен содержать от 8 до 63 символов.", true);
     return;
   }
+
+  // Setting new network credentials
   newName = name;
   newPassword = password;
-  sendPage("Подключаюсь. Результат смотрите на экране мойки.", false);
+  sendPage("Подключаем мойку к сети. Статус смотрите на экране.", false);
   setWifiStep(PORTAL_SAVED);
 }
 
-// ---------- Точка доступа ----------
+// ---------- Hotspot ----------
 
+// Function to start the RENEW access point, captive DNS, and setup web server
 void startPortal() {
+  // Generate a fresh 8-digit password
+  // and stop trying to connect to the old network
   wifiError = "";
   portalPassword = String((int)(10000000 + esp_random() % 90000000));
-  WiFi.disconnect();                // не искать старую сеть, пока настраиваем новую
+  WiFi.disconnect();
+
+  // Start hotspot alongside STA mode,
+  // scan nearby networks in the background,
+  // and hijack DNS
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(PORTAL_NAME, portalPassword.c_str());
-  WiFi.scanNetworks(true);          // ищем сети в фоне
-  dns.start(53, "*", WiFi.softAPIP());  // любой адрес ведёт к нам, и телефон сам покажет страничку
+  WiFi.scanNetworks(true);
+  dns.start(53, "*", WiFi.softAPIP());
 
-  static bool ready = false;        // адреса странички описываем один раз
+  // Register HTTP routes once
+  // (onNotFound redirects any URL to the setup page)
+  static bool ready = false;
   if (!ready) {
-    server.on("/", []() { sendPage("Выберите сеть, к которой подключить мойку.", true); });
+    server.on("/", []() { sendPage("Выберите Wi-Fi сеть для подключения мойки.", true); });
     server.on("/save", HTTP_POST, handleSave);
     server.onNotFound([]() {
       server.sendHeader("Location", "http://192.168.4.1/");
@@ -130,43 +161,50 @@ void startPortal() {
   setWifiStep(PORTAL_WAIT);
 }
 
+// Function to shut down the hotspot and return to normal Wi-Fi client mode
 void stopPortal() {
   if (wifiStep == PORTAL_OFF) return;
   bool connecting = wifiStep == PORTAL_CONNECTING || wifiStep == PORTAL_DONE;
+
+  // Stop DNS/HTTP servers, free scan results, and disable the access point
   dns.stop();
   server.stop();
   WiFi.scanDelete();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  if (!connecting) startWifi();     // возвращаемся к сети, которую помним
+
+  // If the user cancelled setup, reconnect to the previously saved network
+  if (!connecting) startWifi();
   setWifiStep(PORTAL_OFF);
 }
 
-// Вызывается в каждом круге loop(), ничего не ждёт
+// Function called on every loop() iteration to handle portal traffic and connection steps
 void handlePortal() {
   if (wifiStep == PORTAL_OFF) return;
   dns.processNextRequest();
   server.handleClient();
   unsigned long passed = millis() - wifiStepAt;
 
-  if (wifiStep == PORTAL_SAVED && passed > 1000) {  // даём ответу дойти до телефона
-    WiFi.begin(newName.c_str(), newPassword.c_str());  // заодно запоминает сеть
+  // Wait 1 s so the HTTP reply reaches the phone, then connect (also saves credentials)
+  if (wifiStep == PORTAL_SAVED && passed > 1000) {
+    WiFi.begin(newName.c_str(), newPassword.c_str());
     setWifiStep(PORTAL_CONNECTING);
   } else if (wifiStep == PORTAL_CONNECTING) {
     if (WiFi.status() == WL_CONNECTED) {
       setWifiStep(PORTAL_DONE);
     } else if (passed > 30000) {
       WiFi.disconnect();
-      wifiError = "Не вышло. Проверьте сеть и пароль";
+      wifiError = "Не удалось подключиться. Проверьте пароль";
       setWifiStep(PORTAL_WAIT);
     }
   }
 }
 
+// Function to return status text displayed under the QR code
 String portalStatus() {
-  if (wifiStep == PORTAL_SAVED || wifiStep == PORTAL_CONNECTING) return "Подключаюсь...";
+  if (wifiStep == PORTAL_SAVED || wifiStep == PORTAL_CONNECTING) return "Подключение...";
   if (wifiStep == PORTAL_DONE) return "Подключено";
   if (wifiError != "") return wifiError;
   if (WiFi.softAPgetStationNum() > 0) return "Телефон подключен, выберите сеть";
-  return "Жду телефон...";
+  return "Ожидание телефона...";
 }
