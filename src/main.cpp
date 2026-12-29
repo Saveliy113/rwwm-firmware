@@ -14,14 +14,14 @@
 const String MY_VERSION = "0.4.1";
 const String REPO = "https://raw.githubusercontent.com/Saveliy113/rwwm-firmware/main/";
 
-// Сертификаты, встроенные в ESP32: проверяем, что отвечает настоящий GitHub
+// Built-in ESP32 root certificate bundle to verify GitHub HTTPS responses
 extern const uint8_t certs[] asm("_binary_x509_crt_bundle_start");
 
-Preferences memory;     // постоянная память, как localStorage
+Preferences memory;     // persistent NVS storage for OTA state ("renew" namespace)
 
 // ---------- GitHub ----------
 
-// Читает маленький текстовый файл. Если не получилось, вернёт пустую строку
+// Function to download a small text file from GitHub; returns empty string on error
 String readFile(String name) {
   WiFiClientSecure client;
   client.setCACertBundle(certs);
@@ -44,7 +44,7 @@ void updateFirmware(String version) {
   WiFiClientSecure client;
   client.setCACertBundle(certs);
 
-  // Эту функцию библиотека вызывает сама по ходу скачивания
+  // Callback invoked periodically by httpUpdate during download
   static int shown;
   shown = -1;
   httpUpdate.onProgress([](int done, int total) {
@@ -57,14 +57,14 @@ void updateFirmware(String version) {
 
   httpUpdate.update(client, REPO + "firmware-" + version + ".bin");
 
-  // Сюда попадём, только если обновиться не удалось
+  // Reached only if firmware update failed (success reboots automatically)
   Serial.println("Update failed: " + httpUpdate.getLastErrorString());
   setStatus("Ошибка обновления");
 }
 
-// ---------- Экран ----------
+// ---------- Display communication and upload ----------
 
-// Слушает экран заданное время. Буквы оставляет, служебные байты пишет как [1A]
+// Function to listen to the display for `time` ms; prints non-ASCII bytes as [XX]
 String readDisplay(unsigned long time) {
   String answer = "";
   unsigned long start = millis();
@@ -128,9 +128,9 @@ bool findDisplay() {
   return false;
 }
 
-// Ждёт от экрана байт 0x05: "принял, давай дальше"
+// Function to wait up to 10 s for the 0x05 ACK byte ("ready for next chunk")
 bool displayReady() {
-  String other = "";  // всё, что пришло вместо 0x05
+  String other = "";  // unexpected bytes received instead of 0x05
   unsigned long start = millis();
   while (millis() - start < 10000) {
     if (Serial2.available()) {
@@ -145,12 +145,12 @@ bool displayReady() {
   return false;
 }
 
-// Просит экран начать запись файла
+// Function to switch the display into .tft upload mode at 115200 baud
 bool startUpload(int size) {
   for (int attempt = 1; attempt <= 3; attempt++) {
     if (!findDisplay()) continue;
 
-    sendCommand("sleep=0");  // спящий экран запись не начинает
+    sendCommand("sleep=0");  // sleeping display ignores upload commands
     sendCommand("dim=100");
     Serial.println("Before upload: " + readDisplay(500));
 
@@ -164,8 +164,8 @@ bool startUpload(int size) {
 
 bool updateDisplay(String version) {
   static uint8_t block[4096];
-  int size = 0;   // размер всего файла
-  int sent = 0;   // сколько уже принял экран
+  int size = 0;   // total file size, bytes
+  int sent = 0;   // bytes already accepted by the display
   int shown = 0;
 
   for (int attempt = 1; attempt <= 30; attempt++) {
@@ -186,7 +186,7 @@ bool updateDisplay(String version) {
     if (size == 0) {
       size = http.getSize();
       if (!startUpload(size)) return false;
-      // Если запись оборвётся, при следующем включении начнём её заново
+      // Mark display as broken so an interrupted upload resumes on next boot
       memory.putString("display", "broken");
     }
 
@@ -215,7 +215,7 @@ bool updateDisplay(String version) {
   return false;
 }
 
-// ---------- Обновление по кнопке ----------
+// ---------- OTA updates ----------
 
 bool connectWifi() {
   if (WiFi.status() == WL_CONNECTED) return true;
@@ -227,8 +227,7 @@ bool connectWifi() {
   return WiFi.status() == WL_CONNECTED;
 }
 
-// Новее ли версия a, чем b. GitHub несколько минут может отдавать старый номер,
-// и просто "не равно" вернуло бы плату на прошлую версию
+// Function to compare semver strings (returns true only if a > b to avoid GitHub cache downgrades)
 bool isNewer(String a, String b) {
   int x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
   sscanf(a.c_str(), "%d.%d.%d", &x[0], &x[1], &x[2]);
@@ -239,9 +238,9 @@ bool isNewer(String a, String b) {
   return false;
 }
 
-bool afterUpdate = false;  // плата только что перезагрузилась после обновления
+bool afterUpdate = false;  // true right after rebooting from a firmware update
 
-// Делает всю работу и возвращает итог: текст для экрана
+// Function to run the full update flow and return a status message for the screen
 String checkUpdates() {
   bool restarted = afterUpdate;
   afterUpdate = false;
@@ -255,19 +254,18 @@ String checkUpdates() {
   Serial.println("Display: " + myDisplay + ", on GitHub: " + display);
   if (version == "" || display == "") return "Сервер недоступен";
 
-  // 1. Сначала ESP32. После перезагрузки она сама продолжит с экрана
+  // 1. Update ESP32 firmware first; after reboot it resumes to update the display
   if (isNewer(version, MY_VERSION)) {
-    // Эту версию только что ставили, а она не встала. Сами не повторяем, иначе будем
-    // перезагружаться по кругу. Кнопкой "ОБНОВИТЬ" попробовать ещё раз можно
+    // Guard against reboot loops if the downloaded binary does not bump MY_VERSION
     if (restarted && version == memory.getString("tried", "")) return "Новая версия не установилась";
     memory.putString("tried", version);
     memory.putBool("continue", true);
     updateFirmware(version);
-    memory.putBool("continue", false);  // сюда попадём только при ошибке
+    memory.putBool("continue", false);  // reached only on update error
     return "Ошибка обновления";
   }
 
-  // 2. Потом экран
+  // 2. Update Nextion display firmware next
   if (isNewer(display, myDisplay)) {
     setStatus("Обновляю экран...");
     if (!updateDisplay(display)) return "Ошибка обновления";
@@ -279,23 +277,22 @@ String checkUpdates() {
   return "Обновлений нет";
 }
 
-// Если на экране открыта главная страница, открываем её заново:
-// в ответ экран пришлёт MAIN, и мы всё нарисуем
+// Function to reload page 1 if open so the display sends MAIN and triggers a full redraw
 void reopenMainPage() {
   if (askPage() == 1) sendCommand("page 1");
 }
 
-// Как try/finally: чем бы проверка ни кончилась, итог попадёт на экран
+// Function to run OTA safely: disable WDT, stop wash/relays, check/apply updates, restore display
 void runUpdate() {
-  disableLoopWDT();  // обновление идёт минутами, сторожевой таймер принял бы его за зависание
-  // Во время обновления кнопки не работают, поэтому сначала всё выключаем
+  disableLoopWDT();  // updates can take minutes and would otherwise trip the watchdog
+  // Panel buttons are blocked during OTA, so turn everything off first
   stopWash(IDLE);
   washStep();
   if (displayOpened && page != PAGE_UPDATE) openPage(PAGE_UPDATE);
   String result = checkUpdates();
   setStatus(result);
 
-  // Запись могла сбить связь с экраном, поэтому находим его заново
+  // Display upload may change UART sync, so re-detect the display afterwards
   if (result == "Ошибка обновления" || result == "Экран обновлён") {
     displayOpened = false;
     for (int i = 0; i < 3; i++) {
@@ -305,14 +302,14 @@ void runUpdate() {
     reopenMainPage();
   }
   readDisplayInput();
-  touchCount = 0;         // нажатия во время обновления не считаем
+  touchCount = 0;         // discard touches buffered during OTA
   updatePressed = false;
   enableLoopWDT();
 }
 
-// ---------- Запуск ----------
+// ---------- Startup and main loop ----------
 
-bool continueUpdate = false;  // после запуска надо закончить обновление
+bool continueUpdate = false;  // resume OTA update after startup
 
 void setup() {
   Serial.begin(115200);
@@ -322,11 +319,11 @@ void setup() {
   loadSettings();
   memory.begin("renew");
 
-  delay(1000);   // даём экрану включиться
+  delay(1000);   // give the display time to power up
   if (!findDisplay()) findDisplay();
   reopenMainPage();
 
-  // Продолжаем, если только что обновилась ESP32 или оборвалась запись экрана
+  // Resume if we just updated ESP32 firmware or a display upload was interrupted
   afterUpdate = memory.getBool("continue", false);
   continueUpdate = afterUpdate || memory.getString("display", "none") == "broken";
   memory.putBool("continue", false);
@@ -334,16 +331,15 @@ void setup() {
     page = PAGE_UPDATE;
   }
 
-  // Сторожевой таймер: если loop() зависнет на 15 секунд, плата перезагрузится
-  // сама, а при перезагрузке оба реле выключаются
+  // Watchdog: reboot ESP32 (turning both relays off) if loop() stalls for 15 s
   esp_task_wdt_init(15, true);
   enableLoopWDT();
   Serial.println("Ready");
 }
 
-// Крутится постоянно, как event loop в Node.js: ничего здесь не должно надолго зависать
+// Main loop (keep non-blocking; equivalent to Node.js event loop)
 void loop() {
-  // Замеряем, сколько прошло с прошлого круга: так видно, не зависает ли что-нибудь
+  // Track worst-case loop() duration for the diagnostic page
   static unsigned long lastLoop = millis();
   longestPause = max(longestPause, (int)(millis() - lastLoop));
   lastLoop = millis();
@@ -354,11 +350,11 @@ void loop() {
     mainPageOpened = false;
     displayOpened = true;
     touchCount = 0;
-    sendCommand("sendxy=1");  // присылать координаты нажатий
+    sendCommand("sendxy=1");  // enable touch coordinate reporting
     drawPage();
   }
 
-  // Ждём, пока экран загрузится, чтобы были видны сообщения. Не дождались: продолжаем без него
+  // Wait up to 15 s for the display so update status messages are visible
   if (continueUpdate && (displayOpened || millis() > 15000)) {
     continueUpdate = false;
     updatePressed = true;
@@ -373,10 +369,9 @@ void loop() {
   handlePanelButtons();
   if (displayOpened && page == PAGE_CHECK) updateCheckPage();
   handlePortal();
-  // Пока время выставляют, автостарт не срабатывает. Пока ждём обновления, тоже:
-  // оно прервало бы только что начатую мойку
+  // Skip autostart while editing auto/date settings or waiting to resume an update
   if (page != PAGE_AUTO && page != PAGE_DATE && !continueUpdate) checkAutoStart();
-  if (page == PAGE_QR && washActive()) openPage(PAGE_MAIN);  // автостарт закрывает настройку Wi-Fi
+  if (page == PAGE_QR && washActive()) openPage(PAGE_MAIN);  // autostart closes Wi-Fi setup
   washStep();
   updatePage();
   saveSettings();

@@ -1,4 +1,4 @@
-// Внешний вид: страницы, кнопки, кольца
+// UI layer: pages, drawing primitives, progress rings, touch handling, and panel buttons
 #pragma once
 #include "display.h"
 #include "hardware.h"
@@ -8,19 +8,20 @@
 #include "wifi_setup.h"
 #include <qrcode.h>
 
-// Номера картинок в проекте Nextion
+// Nextion image IDs
 const int PIC_MAIN = 8, PIC_PAGE = 9;
 const int RING_BLUE = 10, RING_YELLOW = 11, RING_ORANGE = 12, RING_GREEN = 13;
 const int BTN = 14, BTN_ACTIVE = 15, BTN_GREEN = 16, BTN_RED = 17, BTN_INFO = 18;
 const int PIC_ICONS = 19;
 
-const int SMALL = 0, BIG = 1;  // номера шрифтов
+// Nextion font IDs and RGB565 colors
+const int SMALL = 0, BIG = 1;
 const int WHITE = 65535, GREY = 40377, GREEN = 13967;
 
 enum Page { PAGE_MAIN, PAGE_SETTINGS, PAGE_WASH, PAGE_TEMP, PAGE_TIME, PAGE_AIR, PAGE_AUTO,
             PAGE_DATE, PAGE_WIFI, PAGE_QR, PAGE_UPDATE, PAGE_CHECK };
 enum Kind { KIND_BUTTON, KIND_ROW, KIND_BACK, KIND_GEAR, KIND_CIRCLE, KIND_FIELD };
-// OPEN открывает страницу, PICK выбирает поле, QUICK ставит готовое число, ADD_ONE прибавляет +1 или -1
+// OPEN opens a page, PICK selects a field, QUICK sets a preset value, ADD_ONE steps by +1/-1
 enum Action { NOTHING, GO_BACK, OPEN, PICK, QUICK, ADD_ONE, SWITCH_HEAT, SWITCH_AIR,
               START, START_NOW, PAUSE, RESUME, STOP, RUN_UPDATE };
 
@@ -29,32 +30,32 @@ struct Button {
   Kind kind;
   int pic;
   String text;
-  String info;    // подпись над числом или значение справа в строке
+  String info;    // label above a value or right-aligned text in a row
   int font;
   Action action;
-  int number;     // что открыть, какое поле выбрать или какое число поставить
+  int number;     // target page, field index, preset value, or step direction
 };
 
 Page page = PAGE_MAIN;
-Page previousPage = PAGE_MAIN;   // откуда пришли: туда и вернёт "НАЗАД"
-String statusText = "";          // сообщение на странице обновления
-String versionText = "";
-Button buttons[12];              // кнопки открытой страницы
+Page previousPage = PAGE_MAIN;    // where GO_BACK returns from shared pages
+String statusText = "";           // message shown on the update page
+String versionText = "";          // current firmware version string
+Button buttons[12];               // buttons active on the current page
 int buttonCount = 0;
-bool onlyChanges = false;         // true: рисовать только кнопки, которые изменились
-int field = 0;                   // выбранное поле на страницах с - и +
+bool onlyChanges = false;         // true = redraw only buttons whose content/pic changed
+int field = 0;                    // selected field on -/+ number pages
 unsigned long touchBlockedUntil = 0;
-bool displayOpened = false;      // пока false, рисовать некуда
+bool displayOpened = false;      // false until display sends MAIN
 
-// ---------- Рисование ----------
+// ---------- Drawing primitives ----------
 
-// Кусочек картинки: откуда (sx, sy) и куда (x, y)
+// Draw a cropped region from picture `pic`: source (sx, sy) -> screen (x, y)
 void drawPart(int x, int y, int w, int h, int sx, int sy, int pic) {
   draw("xpic " + String(x) + "," + String(y) + "," + String(w) + "," + String(h) + "," +
        String(sx) + "," + String(sy) + "," + String(pic));
 }
 
-// Текст. back: номер картинки под текстом или цвет, если solid. align: 0 слева, 1 центр, 2 справа
+// Draw text. back: picture ID or RGB565 color if solid. align: 0 left, 1 center, 2 right
 void drawText(int x, int y, int w, int h, int font, int color, int back, bool solid, int align, String text) {
   text.replace("\\", "/");
   text.replace("\"", "'");
@@ -63,12 +64,12 @@ void drawText(int x, int y, int w, int h, int font, int color, int back, bool so
        String(solid ? 1 : 0) + ",\"" + text + "\"");
 }
 
-int buttonColor(int pic) {  // цвет внутри кнопки, чтобы фон текста с ней совпал
+int buttonColor(int pic) {  // inner RGB565 color matching each button sprite
   const int colors[] = {4423, 11256, 7113, 35142, 2277};
   return colors[pic - BTN];
 }
 
-// Рамка любого размера из одной картинки 344x58: четыре угла-кусочка
+// Draw a rounded box of any size using 4 corner crops of the 344x58 button sprite
 void drawBox(int x, int y, int w, int h, int pic) {
   drawPart(x, y, w - 8, h - 8, 0, 0, pic);
   drawPart(x + w - 8, y, 8, h - 8, 336, 0, pic);
@@ -77,7 +78,7 @@ void drawBox(int x, int y, int w, int h, int pic) {
 }
 
 void drawButton(const Button& b, bool active) {
-  if (b.kind == KIND_CIRCLE) return;  // круги не подсвечиваем
+  if (b.kind == KIND_CIRCLE) return;  // ring circles have no press highlight
   if (b.kind == KIND_BACK) {
     if (active) drawPart(286, 14, 92, 32, 48, 32, PIC_ICONS);
     else drawPart(286, 14, 92, 32, 286, 14, PIC_PAGE);
@@ -102,7 +103,7 @@ void drawButton(const Button& b, bool active) {
   } else if (b.kind == KIND_FIELD) {
     drawText(b.x + 4, b.y + 4, b.w - 8, 18, SMALL, pic == BTN_ACTIVE ? WHITE : GREY, inside, true, 1, b.info);
     drawText(b.x + 4, b.y + 23, b.w - 8, 28, BIG, WHITE, inside, true, 1, b.text);
-  } else if (b.action == ADD_ONE) {  // минус и плюс рисуем полосками: в шрифте они мелкие
+  } else if (b.action == ADD_ONE) {  // draw - and + as bars (font glyphs are too small)
     int x = b.x + b.w / 2, y = b.y + b.h / 2;
     draw("fill " + String(x - 11) + "," + String(y - 2) + ",22,4,65535");
     if (b.number > 0) draw("fill " + String(x - 2) + "," + String(y - 11) + ",4,22,65535");
@@ -121,14 +122,14 @@ void addButton(int x, int y, int w, int h, Kind kind, int pic, String text, Stri
   buttonCount++;
 }
 
-// Обычная кнопка с одной надписью
+// Plain button with a single centered label
 void addButton(int x, int y, int w, int h, int pic, String text, int font, Action action, int number = 0) {
   addButton(x, y, w, h, KIND_BUTTON, pic, text, "", font, action, number);
 }
 
-// ---------- Кольца ----------
+// ---------- Progress rings ----------
 
-// Где лежат 36 делений: x, y, ширина, высота внутри картинки кольца 126x126
+// Coordinates of the 36 ring segments (x, y, w, h) inside the 126x126 ring sprite
 const uint8_t TICKS[36][4] = {
   {64, 4, 6, 8}, {73, 5, 7, 9}, {82, 8, 8, 9}, {90, 13, 8, 9}, {97, 19, 9, 9}, {103, 27, 9, 8},
   {107, 35, 10, 8}, {111, 45, 9, 7}, {113, 55, 9, 6}, {113, 64, 9, 6}, {111, 73, 9, 7}, {107, 82, 10, 8},
@@ -138,9 +139,9 @@ const uint8_t TICKS[36][4] = {
   {13, 27, 9, 8}, {19, 19, 9, 9}, {27, 13, 8, 9}, {35, 8, 8, 9}, {45, 5, 7, 9}, {55, 4, 6, 8}};
 
 struct Ring {
-  int x;      // левый край кольца на экране
-  int count;  // сколько делений горит сейчас
-  int pic;    // каким цветом
+  int x;      // left edge of the ring on screen
+  int count;  // currently lit segments
+  int pic;    // active ring color sprite ID
 };
 Ring waterRing = {55, 0, 0};
 Ring timerRing = {219, 0, 0};
@@ -148,21 +149,21 @@ Ring timerRing = {219, 0, 0};
 void drawTick(const Ring& ring, int i, int pic) {
   const uint8_t* t = TICKS[i];
   int x = ring.x + t[0], y = 57 + t[1];
-  if (pic == PIC_MAIN) drawPart(x, y, t[2], t[3], x, y, PIC_MAIN);  // погасить
+  if (pic == PIC_MAIN) drawPart(x, y, t[2], t[3], x, y, PIC_MAIN);  // turn segment off
   else drawPart(x, y, t[2], t[3], t[0], t[1], pic);
 }
 
-// Меняем только те деления, которые изменились
+// Redraw only the ring segments that changed
 void setRing(Ring& ring, int count, int pic) {
   count = constrain(count, 0, 36);
-  int from = (pic == ring.pic) ? ring.count : 0;  // новый цвет: перекрашиваем все
+  int from = (pic == ring.pic) ? ring.count : 0;  // color changed: repaint all segments
   for (int i = from; i < count; i++) drawTick(ring, i, pic);
   for (int i = count; i < ring.count; i++) drawTick(ring, i, PIC_MAIN);
   ring.count = count;
   ring.pic = pic;
 }
 
-// ---------- Главный экран ----------
+// ---------- Main page ----------
 
 String shownWater, shownTarget, shownTime, shownLabel, shownClock;
 int shownState = -1;
@@ -175,14 +176,14 @@ String timeText(int seconds) {
   return text;
 }
 
-// Рисуем текст, только если он изменился
+// Redraw text only when its value changed
 void updateText(String& shown, String text, int x, int y, int h, int font, int color) {
   if (shown == text) return;
   shown = text;
   drawText(x, y, 86, h, font, color, PIC_MAIN, false, 1, text);
 }
 
-void updateIcon(int number, bool on) {  // 0 нагрев, 1 воздух, 2 мойка идёт
+void updateIcon(int number, bool on) {  // 0 = heat, 1 = air, 2 = wash running
   int bit = 1 << number;
   if (((shownIcons & bit) != 0) == on) return;
   int y = 66 + 39 * number;
@@ -214,19 +215,19 @@ void updateMainPage() {
   const char* labels[] = {"ОЖИДАНИЕ", "НАГРЕВ", "МОЙКА", "ПАУЗА", "ГОТОВО"};
   updateText(shownTime, timeText(secondsLeft()), 239, 106, 28, BIG, WHITE);
   String label = labels[state];
-  if (washActive() && !known) label = "ДАТЧИК!";              // не греем: не знаем температуру
-  else if (state == HEATING && !heatWanted) label = "ТЭН ВЫКЛ";  // нагрев выключили кнопкой на панели
+  if (washActive() && !known) label = "ДАТЧИК!";              // not heating: sensor unavailable
+  else if (state == HEATING && !heatWanted) label = "ТЭН ВЫКЛ";  // heating turned off via panel button
   updateText(shownLabel, label, 239, 134, 18, SMALL, state == DONE ? GREEN : GREY);
   int passed = washActive() || state == DONE ? (int64_t)(washSeconds - secondsLeft()) * 36 / washSeconds : 0;
   setRing(timerRing, passed, state == DONE ? RING_GREEN : RING_BLUE);
 
-  updateIcon(0, heatRelay);  // значки показывают, что включено на самом деле
+  updateIcon(0, heatRelay);  // icons reflect actual relay outputs
   updateIcon(1, airRelay);
   updateIcon(2, state == WASHING);
 
   if (shownState == state) return;
   shownState = state;
-  buttonCount = 3;  // первые три: шестерёнка и два круга
+  buttonCount = 3;  // first three: gear icon and two ring touch zones
   drawPart(28, 186, 344, 42, 28, 186, PIC_MAIN);
   if (state == IDLE) addButton(28, 188, 344, 38, BTN_GREEN, "СТАРТ", SMALL, START);
   if (state == DONE) addButton(28, 188, 344, 38, BTN_GREEN, "ПОВТОРИТЬ", SMALL, START);
@@ -236,10 +237,10 @@ void updateMainPage() {
   if (state != IDLE && state != DONE) addButton(242, 188, 130, 38, BTN_RED, "СТОП", SMALL, STOP);
 }
 
-// ---------- Страница "Проверка": что чувствует плата ----------
+// ---------- Diagnostic page (PAGE_CHECK) ----------
 
 String shownCheck[4];
-int longestPause = 0;            // самая долгая задержка loop() за 5 секунд, мс
+int longestPause = 0;            // max loop() duration over the last 5 seconds, ms
 unsigned long pauseSince = 0;
 
 void updateCheckLine(int line, String text) {
@@ -273,7 +274,7 @@ void updateCheckPage() {
   }
 }
 
-// Красная точка там, где экран почувствовал палец, и её координаты
+// Draw a red dot and coordinates where the screen detected a touch
 void showTouch(int x, int y) {
   if (page != PAGE_CHECK) return;
   drawText(166, 14, 90, 18, SMALL, WHITE, PIC_PAGE, false, 1, String(x) + ", " + String(y));
@@ -284,25 +285,25 @@ int shownRelays = -1;
 
 void addRelayButtons() {
   shownRelays = heatRelay + heatWanted * 2 + airRelay * 4;
-  buttonCount = 1;  // нулевая: "НАЗАД"
-  // ЖДЕТ: нагрев разрешён, но вода уже горячая или датчик молчит
+  buttonCount = 1;  // index 0 is BACK
+  // WAIT: heating enabled, but water is already hot or sensor is unavailable
   addButton(28, 180, 168, 46, heatRelay ? BTN_GREEN : BTN,
             heatRelay ? "ТЭН: ВКЛ" : heatWanted ? "ТЭН: ЖДЕТ" : "ТЭН: ВЫКЛ", SMALL, SWITCH_HEAT);
   addButton(204, 180, 168, 46, airRelay ? BTN_GREEN : BTN, airRelay ? "ВОЗДУХ: ВКЛ" : "ВОЗДУХ: ВЫКЛ",
             SMALL, SWITCH_AIR);
 }
 
-// ---------- Страницы с числами: температура, время, барботаж, автостарт, дата ----------
+// ---------- Numeric pages (temp, time, air, autostart, date) ----------
 
-int dateValues[5];                    // день, месяц, год, час, минута
+int dateValues[5];                    // day, month, year, hour, minute
 unsigned long dateChangedAt = 0;
 bool dateChanged = false;
 
-// Что сейчас меняют кнопки - и +
+// Descriptor of the parameter currently adjusted by - and + buttons
 struct Number {
   int* value;
   int min, max, step;
-  bool circle;  // после последнего снова первое: 23 часа -> 0 часов
+  bool circle;  // wrap around at limits (e.g. 23 -> 0 hours)
 };
 
 Number currentNumber() {
@@ -342,7 +343,7 @@ int picked(bool yes) {
   return yes ? BTN_ACTIVE : BTN;
 }
 
-// Сообщение посередине страницы
+// Centered status/hint message
 String shownMessage;
 
 void drawMessage(int y, String text) {
@@ -355,7 +356,7 @@ void addField(int x, int w, int number, String label, String value) {
   addButton(x, 56, w, 58, KIND_FIELD, picked(field == number), value, label, BIG, PICK, number);
 }
 
-// Четыре кнопки с готовыми числами
+// Row of four preset quick-select buttons
 void addQuick(int y, int h, const int* numbers, int current, bool asTime) {
   for (int i = 0; i < 4; i++) {
     String text = asTime ? durationText(numbers[i]) : numbers[i] == 0 ? String("НЕТ") : String(numbers[i]);
@@ -370,9 +371,9 @@ void addMinusPlus() {
 
 String shownDuration;
 
-// Рисует страницу с числами. При onlyChanges перерисует только то, что изменилось
+// Draw a numeric settings page; when onlyChanges is true, redraw changed buttons only
 void drawNumbersPage() {
-  buttonCount = 1;  // нулевая: "НАЗАД"
+  buttonCount = 1;  // index 0 is BACK
   if (page == PAGE_TEMP) {
     const int temps[] = {40, 60, 70, 80}, hysts[] = {1, 2, 3, 5};
     addField(28, 168, 0, "ТЕМПЕРАТУРА", String(targetTemp) + " °C");
@@ -422,10 +423,10 @@ void redrawNumbers() {
   onlyChanges = false;
 }
 
-// Число поменяли: запоминаем и показываем
+// Persist the updated number (or schedule RTC write) and redraw
 void numberChanged() {
   if (page == PAGE_DATE) {
-    dateValues[0] = min(dateValues[0], daysInMonth(dateValues[1], dateValues[2]));  // 31 февраля не бывает
+    dateValues[0] = min(dateValues[0], daysInMonth(dateValues[1], dateValues[2]));  // clamp day to month length
     setClock(DateTime(dateValues[2], dateValues[1], dateValues[0], dateValues[3], dateValues[4], 0));
     dateChanged = true;
     dateChangedAt = millis();
@@ -446,7 +447,7 @@ void changeNumber(int direction) {
 }
 
 void pickField(int number) {
-  if (page == PAGE_AUTO && number == 2) {  // это не число, а выключатель
+  if (page == PAGE_AUTO && number == 2) {  // toggle switch rather than a numeric field
     autoOn = !autoOn;
     numberChanged();
     return;
@@ -455,8 +456,7 @@ void pickField(int number) {
   redrawNumbers();
 }
 
-// Дата на странице идёт вместе с часами. Три секунды после правки
-// не трогаем: новое время ещё записывается
+// Keep displayed date synced with RTC; skip for 3 s after edits while write completes
 void updateDatePage() {
   if (dateChanged && millis() - dateChangedAt < 3000) return;
   dateChanged = false;
@@ -469,11 +469,11 @@ void updateDatePage() {
   if (dateValues[4] != old || shownMessage == "Часы не найдены") redrawNumbers();
 }
 
-// ---------- Wi-Fi ----------
+// ---------- Wi-Fi and QR pages ----------
 
 int qrX, qrY, qrDot;
 
-// Библиотека сама считает код, мы рисуем его чёрными полосками на белом
+// Render QR matrix as black horizontal spans on a white square
 void drawQr(esp_qrcode_handle_t code) {
   int size = esp_qrcode_get_size(code);
   qrDot = 124 / size;
@@ -520,7 +520,7 @@ void updateWifiPage() {
   drawMessage(124, washActive() ? "Сменить сеть можно после мойки" : connected ? "Подключено" : searching ? "Подключаюсь..." : "Нет подключения");
 }
 
-// ---------- Страницы ----------
+// ---------- Page routing and periodic updates ----------
 
 void drawStatus() {
   if (displayOpened && page == PAGE_UPDATE) {
@@ -545,7 +545,7 @@ const char* titleOf(Page p) {
   }
 }
 
-// Строка списка. Каждая следующая на 42 точки ниже
+// List row button (each row sits 42 px below the previous one)
 void addRow(int line, String text, String info, Page target) {
   addButton(28, 56 + 42 * line, 344, 38, KIND_ROW, BTN, text, info, SMALL, OPEN, target);
 }
@@ -622,7 +622,7 @@ void openPage(Page newPage) {
   if (newPage == PAGE_WIFI && page != PAGE_QR) startWifi();
   if (newPage == PAGE_MAIN) stopWifi();
   if (newPage == PAGE_UPDATE) statusText = "";
-  // На эти страницы попадают и с главного экрана, и из списка "МОЙКА"
+  // These pages can be opened from both the main screen and the WASH menu
   if (newPage >= PAGE_TEMP && newPage <= PAGE_AUTO) previousPage = page;
   if (newPage == PAGE_CHECK) pressCount = releaseCount = 0;
   if (newPage == PAGE_DATE) {
@@ -646,7 +646,7 @@ Page backPage() {
   }
 }
 
-// То, что на открытой странице меняется само. Четыре раза в секунду
+// Periodic refresh of dynamic elements on the current page (4 times per second)
 unsigned long lastPageUpdate = 0;
 
 void updatePage() {
@@ -668,16 +668,16 @@ void setStatus(String text) {
   drawStatus();
 }
 
-// ---------- Нажатия ----------
+// ---------- Touch handling ----------
 
-// Сколько точек от касания до кнопки. 0: попали точно в неё
+// Chebyshev distance from touch point to button rect (0 = inside button)
 int distanceTo(const Button& b, int x, int y) {
   int dx = max(0, max(b.x - x, x - (b.x + b.w - 1)));
   int dy = max(0, max(b.y - y, y - (b.y + b.h - 1)));
   return max(dx, dy);
 }
 
-// Берём ближайшую кнопку, если промахнулись не больше чем на 20 точек
+// Find the nearest button within a 20 px tolerance
 int findButton(int x, int y) {
   int best = -1, bestDistance = 21;
   for (int i = 0; i < buttonCount; i++) {
@@ -690,12 +690,12 @@ int findButton(int x, int y) {
   return best;
 }
 
-// Возвращает true, если нажали "ОБНОВИТЬ"
+// Returns true when the UPDATE button is pressed while wash is idle
 bool runAction(Action action, int number) {
   switch (action) {
     case GO_BACK: openPage(backPage()); break;
     case OPEN:
-      // Страничка для телефона может ненадолго задержать loop(), поэтому во время мойки не открываем
+      // Captive portal may briefly stall loop(), so block it during an active wash
       if (number == PAGE_QR && washActive()) break;
       openPage((Page)number);
       break;
@@ -722,15 +722,12 @@ bool runAction(Action action, int number) {
   return false;
 }
 
-// Действие выполняем сразу по нажатию. Отпускания не ждём: этот сигнал
-// от экрана иногда не доходит, и кнопка оставалась подсвеченной без действия
+// Fire actions on press rather than release (release events can occasionally be dropped)
 bool handleTouches() {
   bool update = false;
   for (int i = 0; i < touchCount; i++) {
     Touch t = touches[i];
-    // Палец дрожит, и одно касание приходит как несколько. Поэтому после каждого
-    // сработавшего нажатия коротко не слушаем экран. Только после сработавшего:
-    // иначе ложные сигналы заглушили бы и настоящие
+    // Debounce touches only after a handled press so stray signals cannot mute real taps
     if (!t.pressed || (long)(millis() - touchBlockedUntil) < 0) continue;
 
     int found = findButton(t.x, t.y);
@@ -740,21 +737,21 @@ bool handleTouches() {
 
     Button b = buttons[found];
     Page before = page;
-    drawButton(b, true);   // подсветили
-    delay(60);             // чтобы глаз успел заметить
+    drawButton(b, true);   // highlight press
+    delay(60);             // keep highlight visible briefly
     drawButton(b, false);
     if (runAction(b.action, b.number)) update = true;
-    // Открылась другая страница: ждём дольше, чтобы не нажать её кнопку тем же касанием
+    // Use a longer cooldown after page changes to avoid double-tapping the next page
     touchBlockedUntil = millis() + (page != before ? 350 : 150);
   }
   touchCount = 0;
   return update;
 }
 
-// ---------- Кнопки на панели ----------
+// ---------- Physical panel buttons ----------
 
-// Нажали: включили. Нажали ещё раз: выключили. На любой странице, и во время мойки тоже.
-// Сами реле переключит washStep(): он следит, чтобы вода не перегрелась
+// Toggle heating or air from physical buttons on any page;
+// washStep() drives the relays safely
 void handlePanelButtons() {
   if (readButton(heatButton)) allowHeat(!heatWanted);
   if (readButton(airButton)) toggleAir();
