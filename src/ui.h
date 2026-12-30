@@ -135,12 +135,15 @@ void drawTick(const Ring& ring, int i, int pic) {
   else drawPart(x, y, t[2], t[3], t[0], t[1], pic);
 }
 
-// Redraw only the ring segments that changed
+// Function to redraw ring segments
 void setRing(Ring& ring, int count, int pic) {
   count = constrain(count, 0, 36);
   int from = (pic == ring.pic) ? ring.count : 0;  // color changed: repaint all segments
+
+  // Paint new segments when growing (or repaint all on color change), erase extra when shrinking
   for (int i = from; i < count; i++) drawTick(ring, i, pic);
   for (int i = count; i < ring.count; i++) drawTick(ring, i, PIC_MAIN);
+
   ring.count = count;
   ring.pic = pic;
 }
@@ -158,7 +161,8 @@ String timeText(int seconds) {
   return text;
 }
 
-// Redraw text only when its value changed
+// Function to redraw text
+// when it changed
 void updateText(String& shown, String text, int x, int y, int h, int font, int color) {
   if (shown == text) return;
   shown = text;
@@ -180,20 +184,28 @@ String clockText() {
   return twoDigits(t.hour()) + ":" + twoDigits(t.minute());
 }
 
+// Function to update main page
 void updateMainPage() {
+  // Show clock
   String top = clockText();
   if (shownClock != top) {
     shownClock = top;
     drawText(166, 17, 68, 28, BIG, WHITE, PIC_MAIN, false, 1, top);
   }
 
+  // Temperature ring
+  // Checking temperature sensor
   bool known = sensorOk();
+  // Calculating part of target temperature
   float part = known ? max(0.0f, sensorValue / targetTemp) : 0;
+  // Defining ring color
   int color = part < 0.5 ? RING_BLUE : part < 0.8 ? RING_YELLOW : RING_ORANGE;
+  // Updating text
   updateText(shownWater, known ? String((float)sensorValue, 1) + "°" : String("--"), 75, 106, 28, BIG, WHITE);
   updateText(shownTarget, "цель " + String(targetTemp) + " °C", 75, 134, 18, SMALL, GREY);
   setRing(waterRing, (int)(part * 36 + 0.5), color);
 
+  // Timer ring and wash status label
   const char* labels[] = {"ОЖИДАНИЕ", "НАГРЕВ", "МОЙКА", "ПАУЗА", "ГОТОВО"};
   updateText(shownTime, timeText(secondsLeft()), 239, 106, 28, BIG, WHITE);
   String label = labels[state];
@@ -203,10 +215,12 @@ void updateMainPage() {
   int passed = washActive() || state == DONE ? (int64_t)(washSeconds - secondsLeft()) * 36 / washSeconds : 0;
   setRing(timerRing, passed, state == DONE ? RING_GREEN : RING_BLUE);
 
-  updateIcon(0, heatRelay);  // icons reflect actual relay outputs
+  // Status icons (reflect actual relay outputs)
+  updateIcon(0, heatRelay);
   updateIcon(1, airRelay);
   updateIcon(2, state == WASHING);
 
+  // Redraw bottom action buttons only when wash state changes
   if (shownState == state) return;
   shownState = state;
   buttonCount = 3;  // first three: gear icon and two ring touch zones
@@ -532,19 +546,29 @@ void addRow(int line, String text, String info, Page target) {
   addButton(28, 56 + 42 * line, 344, 38, KIND_ROW, BTN, text, info, SMALL, OPEN, target);
 }
 
+// Function to draw pages
 void drawPage() {
+  // Reset active buttons and paint 
+  // the full-screen background sprite
   if (!displayOpened) return;
   buttonCount = 0;
   draw("pic 0,0," + String(page == PAGE_MAIN ? PIC_MAIN : PIC_PAGE));
 
+
+  // Main page
   if (page == PAGE_MAIN) {
+    // Reset page states
     shownWater = shownTarget = shownTime = shownLabel = shownClock = "";
     shownState = -1;
     shownIcons = 0;
     waterRing.count = waterRing.pic = timerRing.count = timerRing.pic = 0;
+
+    // Save page buttons in memory
     buttons[buttonCount++] = {290, 0, 110, 54, KIND_GEAR, 0, "", "", 0, OPEN, PAGE_SETTINGS};
     buttons[buttonCount++] = {55, 57, 126, 126, KIND_CIRCLE, 0, "", "", 0, OPEN, PAGE_TEMP};
     buttons[buttonCount++] = {219, 57, 126, 126, KIND_CIRCLE, 0, "", "", 0, OPEN, PAGE_TIME};
+
+    // Update page
     updateMainPage();
     return;
   }
@@ -598,20 +622,38 @@ void drawPage() {
   }
 }
 
+// Function to switch pages and run side effects for the old/new page
 void openPage(Page newPage) {
+  // Start/stop hotspot and webserver
+  // if open QR-page
   if (page == PAGE_QR && newPage != PAGE_QR) stopPortal();
   if (newPage == PAGE_QR) startPortal();
+
+  // Start/stop wifi
+  // if open Wi-Fi page
   if (newPage == PAGE_WIFI && page != PAGE_QR) startWifi();
   if (newPage == PAGE_MAIN) stopWifi();
+
+  // Clear status text
+  // if open update page
   if (newPage == PAGE_UPDATE) statusText = "";
-  // These pages can be opened from both the main screen and the WASH menu
+
+  // Save prev page index
+  // for pages with 'back' button 
   if (newPage >= PAGE_TEMP && newPage <= PAGE_AUTO) previousPage = page;
   if (newPage == PAGE_CHECK) pressCount = releaseCount = 0;
+
+  // Loading date if open
+  // date page and reset change flag
   if (newPage == PAGE_DATE) {
     loadDate();
     dateChanged = false;
   }
+
+  // Reset selected field
   field = 0;
+
+  // Set and draw new page
   page = newPage;
   drawPage();
 }

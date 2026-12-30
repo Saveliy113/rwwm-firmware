@@ -344,6 +344,7 @@ void loop() {
   longestPause = max(longestPause, (int)(millis() - lastLoop));
   lastLoop = millis();
 
+  // Handle incoming display bytes and full redraw when display sends MAIN
   readDisplayInput();
 
   if (mainPageOpened) {
@@ -363,15 +364,20 @@ void loop() {
   // Never start a pending update while a wash cycle is active
   if (washActive()) updatePressed = false;
 
+  // Process screen touches and trigger OTA update if requested
   bool update = handleTouches();
   if (update || updatePressed) runUpdate();
 
+  // Handle physical buttons, diagnostic page, and Wi-Fi captive portal
   handlePanelButtons();
   if (displayOpened && page == PAGE_CHECK) updateCheckPage();
   handlePortal();
+
   // Skip autostart while editing auto/date settings or waiting to resume an update
   if (page != PAGE_AUTO && page != PAGE_DATE && !continueUpdate) checkAutoStart();
   if (page == PAGE_QR && washActive()) openPage(PAGE_MAIN);  // autostart closes Wi-Fi setup
+
+  // Run wash state machine/relays, refresh UI, and save debounced settings
   washStep();
   updatePage();
   saveSettings();
